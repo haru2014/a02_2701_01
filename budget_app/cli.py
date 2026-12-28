@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 import sys
 from contextlib import closing
+from itertools import islice
 from pathlib import Path
 from typing import Callable, Sequence, TypeVar
 
 from .decorators import CommandContext, command_guard
 from .errors import ValidationError
-from .formatters import format_budget, format_error, format_summary, format_transaction
+from .formatters import (
+    format_budget, format_error, format_recurring_table, format_summary, format_transaction_table,
+)
 from .models import SearchCriteria, TransactionChanges, TransactionDraft
 from .services import BudgetService
-from .validators import normalize_name, parse_date, parse_tags, parse_type, positive_int
+from .validators import day_of_month, normalize_name, parse_date, parse_tags, parse_type, positive_int
 
 T = TypeVar("T")
 
@@ -48,6 +51,8 @@ def build_parser() -> HelpfulParser:
         "summary": "월별 요약", "budget": "월별 예산 설정·조회", "category": "카테고리 관리",
         "update": "ID 기반 옵션 수정", "delete": "ID 기반 삭제",
         "import": "CSV 전체 검증 후 가져오기", "export": "월 또는 기간별 CSV 내보내기",
+        "backup": "데이터와 반복 규칙을 타임스탬프 ZIP으로 백업",
+        "recurring": "월별 반복 내역 등록·조회·생성",
     }
     commands = {name: subparsers.add_parser(name, help=description, description=description)
                 for name, description in descriptions.items()}
@@ -96,6 +101,14 @@ def build_parser() -> HelpfulParser:
     _option(export, "month", metavar="YYYY-MM", help="내보낼 월 (기간과 혼용 금지)")
     _option(export, "from", dest="from_date", metavar="YYYY-MM-DD", help="시작일 (-to와 함께 지정)")
     _option(export, "to", dest="to_date", metavar="YYYY-MM-DD", help="종료일 (-from과 함께 지정)")
+    _option(commands["backup"], "out", metavar="DIR", help="백업 저장 폴더 (기본 데이터 폴더/backups)")
+    recurring = commands["recurring"].add_subparsers(dest="recurring_command", required=True, parser_class=HelpfulParser)
+    recurring.add_parser("add", help="대화형 반복 내역 추가")
+    recurring.add_parser("list", help="반복 내역 표 조회")
+    recurring_remove = recurring.add_parser("remove", help="반복 규칙 제거 (기존 거래 유지)")
+    _option(recurring_remove, "id", required=True, help="제거할 반복 규칙 ID")
+    recurring_generate = recurring.add_parser("generate", help="지정 월의 거래 생성 (기존 ID는 건너뜀)")
+    _option(recurring_generate, "month", required=True, metavar="YYYY-MM", help="생성 대상 월")
     return parser
 
 
@@ -129,9 +142,13 @@ def _input_transaction(service: BudgetService) -> TransactionDraft:
 
 def _print_transactions(context: CommandContext, transactions) -> None:
     with closing(transactions):
-        for transaction in transactions:
-            print(format_transaction(transaction))
-            context.processed_count += 1
+        while True:
+            batch = list(islice(transactions, 50))
+            if not batch:
+                break
+            for line in format_transaction_table(batch):
+                print(line)
+            context.processed_count += len(batch)
     if context.processed_count == 0:
         print("데이터 없음")
     print(f"[조회 완료] {context.processed_count}건")
@@ -192,7 +209,8 @@ def execute(context: CommandContext, args: argparse.Namespace) -> int:
         transaction = service.update(args.id, changes)
         context.processed_count = 1
         print(f"[수정 완료] id={transaction.id}")
-        print(format_transaction(transaction))
+        for line in format_transaction_table((transaction,)):
+            print(line)
     elif args.command == "delete":
         service.delete(args.id)
         context.processed_count = 1
@@ -206,6 +224,49 @@ def execute(context: CommandContext, args: argparse.Namespace) -> int:
         count = service.export_transactions(output, month=args.month, from_date=args.from_date, to_date=args.to_date)
         context.processed_count = count
         print(f"[완료] {output} ({count} records)")
+    elif args.command == "backup":
+        output = service.backup(Path(args.out) if args.out is not None else None)
+        context.processed_count = len(service.directory.data_paths)
+        print(f"[백업 완료] {output} ({context.processed_count} data files)")
+    elif args.command == "recurring":
+        if args.recurring_command == "add":
+            names = {category.name for category in service.list_categories()}
+            print("등록 카테고리: " + ", ".join(sorted(names)))
+
+            def category_name(value: str) -> str:
+                name = normalize_name(value)
+                if name not in names:
+                    raise ValidationError(f"등록되지 않은 카테고리입니다: {name}", "위 목록에서 선택하세요.")
+                return name
+
+            name = _prompt("반복 내역 이름: ", lambda value: normalize_name(value, "반복 내역"))
+            day = _prompt("매월 날짜(1~31): ", day_of_month)
+            transaction_type = _prompt("타입(income/expense): ", parse_type)
+            category = _prompt("카테고리: ", category_name)
+            amount = _prompt("금액(양수 정수): ", positive_int)
+            memo = input("메모(선택): ")
+            tags = _prompt("태그(쉼표 구분, 생략 가능): ", parse_tags)
+            rule = service.add_recurring(name=name, day=day, type=transaction_type,
+                                         category=category, amount=amount, memo=memo, tags=tags)
+            context.processed_count = 1
+            print(f"[반복 내역 저장 완료] id={rule.id}")
+        elif args.recurring_command == "list":
+            rules = service.list_recurring()
+            if not rules:
+                print("등록된 반복 내역 없음")
+            else:
+                for line in format_recurring_table(rules):
+                    print(line)
+            context.processed_count = len(rules)
+            print(f"[조회 완료] {context.processed_count}개 규칙")
+        elif args.recurring_command == "remove":
+            service.remove_recurring(args.id)
+            context.processed_count = 1
+            print(f"[반복 내역 삭제 완료] id={args.id} (기존 거래 유지)")
+        else:
+            result = service.generate_recurring(args.month)
+            context.processed_count = result.generated
+            print(f"[반복 생성 완료] {result.month} generated={result.generated}, skipped={result.skipped}")
     return 0
 
 
@@ -216,4 +277,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         command += " " + args.budget_command
     elif command == "category":
         command += " " + args.category_command
+    elif command == "recurring":
+        command += " " + args.recurring_command
     return execute(CommandContext(data_dir=Path(args.data_dir), command=command), args)

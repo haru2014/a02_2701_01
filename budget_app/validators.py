@@ -60,6 +60,13 @@ def parse_type(value: str) -> TransactionType:
     return cast(TransactionType, value)
 
 
+def day_of_month(value: str | int) -> int:
+    day = positive_int(value, "반복 날짜")
+    if day > 31:
+        raise ValidationError("반복 날짜는 1~31일이어야 합니다.", "짧은 달에는 해당 월의 마지막 날에 생성됩니다.")
+    return day
+
+
 def normalize_name(value: str, label: str = "카테고리") -> str:
     if not isinstance(value, str):
         raise ValidationError(f"{label}은 문자열이어야 합니다.", f"올바른 {label} 이름을 입력하세요.")

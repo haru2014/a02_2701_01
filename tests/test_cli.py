@@ -50,7 +50,9 @@ class CliTests(unittest.TestCase):
         commands = ((), ("add",), ("list",), ("search",), ("summary",), ("budget",),
                     ("budget", "set"), ("budget", "show"), ("category",),
                     ("category", "add"), ("category", "list"), ("category", "remove"),
-                    ("update",), ("delete",), ("import",), ("export",))
+                    ("update",), ("delete",), ("import",), ("export",), ("backup",),
+                    ("recurring",), ("recurring", "add"), ("recurring", "list"),
+                    ("recurring", "remove"), ("recurring", "generate"))
         for command in commands:
             for flag in ("-help", "--help"):
                 with self.subTest(command=command, flag=flag):
@@ -167,3 +169,71 @@ class CliTests(unittest.TestCase):
     def test_decorator_preserves_function_metadata(self) -> None:
         self.assertEqual(execute.__name__, "execute")
         self.assertEqual(execute.__wrapped__.__name__, "execute")
+
+    def test_recurring_cli_reprompts_and_prevents_duplicate_month(self) -> None:
+        result = self.run_cli("recurring", "add", text="월급\n32\n31\nincome\nsalary\n1000000\n정기 급여\nmonthly\n")
+        self.assert_result(result, 0)
+        self.assertIn("[오류]", result.stderr)
+        rule_id = re.search(r"id=([a-f0-9-]+)", result.stdout).group(1)
+        listing = self.run_cli("recurring", "list")
+        self.assert_result(listing, 0)
+        self.assertIn(rule_id, listing.stdout)
+        generated = self.run_cli("recurring", "generate", "-month", "2025-02")
+        self.assert_result(generated, 0)
+        self.assertIn("generated=1, skipped=0", generated.stdout)
+        self.assertEqual(self.transactions()[0].date.isoformat(), "2025-02-28")
+        repeated = self.run_cli("recurring", "generate", "--month", "2025-02")
+        self.assert_result(repeated, 0)
+        self.assertIn("generated=0, skipped=1", repeated.stdout)
+        self.assert_result(self.run_cli("recurring", "remove", "--id", rule_id), 0)
+        self.assertEqual(len(self.transactions()), 1)
+        self.assert_result(self.run_cli("recurring", "remove", "-id", rule_id), 2)
+
+    def test_backup_cli_restores_transactions_budgets_and_rules(self) -> None:
+        from zipfile import ZipFile
+
+        self.add_food()
+        self.assert_result(self.run_cli("budget", "set", "-month", "2024-01", "-amount", "20000"), 0)
+        self.assert_result(self.run_cli("recurring", "add", text="월세\n31\nexpense\nrent\n50000\n월세\nfixed\n"), 0)
+        destination = self.workspace / "백업 폴더"
+        self.assert_result(self.run_cli("backup", "-out", str(destination)), 0)
+        archives = list(destination.glob("backup-*.zip"))
+        self.assertEqual(len(archives), 1)
+        restored = self.workspace / "restored"
+        with ZipFile(archives[0]) as archive:
+            archive.extractall(restored)
+        self.assert_result(self.run_cli("list", root=restored), 0)
+        budget = self.run_cli("budget", "show", "-month", "2024-01", root=restored)
+        self.assert_result(budget, 0)
+        self.assertIn("20,000원", budget.stdout)
+        rules = self.run_cli("recurring", "list", root=restored)
+        self.assert_result(rules, 0)
+        self.assertIn("월세", rules.stdout)
+
+    def test_bonus_empty_rules_invalid_month_and_input_cancel(self) -> None:
+        empty = self.run_cli("recurring", "list")
+        self.assert_result(empty, 0)
+        self.assertIn("등록된 반복 내역 없음", empty.stdout)
+        result = self.run_cli("recurring", "generate", "-month", "2024-01")
+        self.assert_result(result, 0)
+        self.assertIn("generated=0, skipped=0", result.stdout)
+        self.assert_result(self.run_cli("recurring", "generate", "-month", "2024-13"), 2)
+        self.assert_result(self.run_cli("recurring", "generate"), 2)
+        self.assert_result(self.run_cli("recurring", "add", text=""), 130)
+        self.assert_result(self.run_cli("backup", "-out", str(self.root / "transactions.jsonl")), 1)
+
+    def test_transaction_table_keeps_all_records_across_pages(self) -> None:
+        import csv
+
+        source = self.workspace / "many.csv"
+        with source.open("w", encoding="utf-8", newline="") as target:
+            writer = csv.writer(target)
+            writer.writerow(("date", "type", "category", "amount"))
+            writer.writerows(("2024-01-15", "expense", "food", "100") for _ in range(110))
+        self.assert_result(self.run_cli("import", "-from", str(source)), 0)
+        listing = self.run_cli("list", "-limit", "120")
+        self.assert_result(listing, 0)
+        self.assertIn("[조회 완료] 110건", listing.stdout)
+        self.assertEqual(sum(line.startswith("ID ") for line in listing.stdout.splitlines()), 3)
+        for transaction in self.transactions():
+            self.assertEqual(listing.stdout.count(transaction.id), 1)

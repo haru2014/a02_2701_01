@@ -11,13 +11,15 @@ from pathlib import Path
 from typing import Iterator
 from uuid import uuid4
 
+from .backups import create_backup
 from .csv_io import export_csv, import_csv
-from .errors import ValidationError
+from .errors import NotFoundError, ValidationError
 from .models import (
-    Budget, Category, MonthlySummary, SearchCriteria, Transaction, TransactionChanges, TransactionDraft,
+    Budget, Category, MonthlySummary, RecurringGenerationResult, RecurringRule,
+    SearchCriteria, Transaction, TransactionChanges, TransactionDraft,
 )
-from .repositories import BudgetStore, CategoryStore, DataDirectory, TransactionRepository, write_lock
-from .validators import month_bounds, normalize_name, parse_month, positive_int
+from .repositories import BudgetStore, CategoryStore, DataDirectory, RecurringStore, TransactionRepository, write_lock
+from .validators import TransactionType, month_bounds, normalize_name, parse_month, positive_int
 
 
 class BudgetService:
@@ -27,6 +29,7 @@ class BudgetService:
         self.transactions = TransactionRepository(self.directory.root / "transactions.jsonl")
         self.categories = CategoryStore(self.directory.root / "categories.jsonl")
         self.budgets = BudgetStore(self.directory.root / "budgets.jsonl")
+        self.recurring = RecurringStore(self.directory.root / "recurring.jsonl")
 
     def list_categories(self) -> list[Category]:
         return self.categories.list_categories()
@@ -57,6 +60,11 @@ class BudgetService:
             with closing(self.transactions.iter_transactions()) as transactions:
                 if any(transaction.category == name for transaction in transactions):
                     raise ValidationError(f"사용 중인 카테고리는 삭제할 수 없습니다: {name}", "해당 거래를 수정하거나 삭제한 뒤 다시 시도하세요.")
+            if any(rule.category == name for rule in self.recurring.list_rules()):
+                raise ValidationError(
+                    f"반복 내역에서 사용 중인 카테고리는 삭제할 수 없습니다: {name}",
+                    "recurring list로 규칙을 확인하고 recurring remove로 먼저 제거하세요.",
+                )
             if len(names) == 1:
                 raise ValidationError("마지막 카테고리는 삭제할 수 없습니다.", "다른 카테고리를 먼저 추가하세요.")
             names.remove(name)
@@ -158,3 +166,63 @@ class BudgetService:
         return export_csv(
             output, self.search(SearchCriteria(from_date=start, to_date=end)), self.directory.data_paths,
         )
+
+    def backup(self, output_dir: Path | None = None) -> Path:
+        return create_backup(self.directory, output_dir)
+
+    def list_recurring(self) -> list[RecurringRule]:
+        return self.recurring.list_rules()
+
+    def add_recurring(
+        self, *, name: str, day: int, type: TransactionType, category: str,
+        amount: int, memo: str = "", tags: tuple[str, ...] = (),
+    ) -> RecurringRule:
+        rule = RecurringRule(
+            id=str(uuid4()), created_at=datetime.now(timezone.utc),
+            name=name, day=day, type=type, category=category, amount=amount, memo=memo, tags=tags,
+        )
+        with write_lock(self.directory.root):
+            self._require_category(rule.category)
+            rules = self.list_recurring()
+            if any(existing.name == rule.name for existing in rules):
+                raise ValidationError(f"이미 등록된 반복 내역 이름입니다: {rule.name}", "다른 이름을 사용하세요.")
+            self.recurring.save((*rules, rule))
+        return rule
+
+    def remove_recurring(self, rule_id: str) -> None:
+        rule_id = normalize_name(rule_id, "ID")
+        with write_lock(self.directory.root):
+            rules = self.list_recurring()
+            remaining = [rule for rule in rules if rule.id != rule_id]
+            if len(remaining) == len(rules):
+                raise NotFoundError(f"반복 내역을 찾을 수 없습니다: {rule_id}", "recurring list로 규칙 ID를 확인하세요.")
+            self.recurring.save(remaining)
+
+    def generate_recurring(self, month: str) -> RecurringGenerationResult:
+        month = parse_month(month)
+        with write_lock(self.directory.root):
+            rules = self.list_recurring()
+            categories = self._category_names()
+            for rule in rules:
+                if rule.category not in categories:
+                    raise ValidationError(
+                        f"반복 내역의 카테고리가 등록되어 있지 않습니다: {rule.category}",
+                        "category add로 등록하거나 해당 반복 규칙을 제거하세요.",
+                    )
+            created_at = datetime.now(timezone.utc)
+            candidates = {transaction.id: transaction for transaction in
+                          (rule.transaction_for_month(month, created_at) for rule in rules)}
+            if not candidates:
+                return RecurringGenerationResult(month=month, generated=0, skipped=0)
+            existing_ids: set[str] = set()
+            with closing(self.transactions.iter_transactions()) as transactions:
+                for transaction in transactions:
+                    if transaction.id in candidates:
+                        existing_ids.add(transaction.id)
+            pending = sorted(
+                (transaction for transaction_id, transaction in candidates.items() if transaction_id not in existing_ids),
+                key=lambda transaction: transaction.sort_key, reverse=True,
+            )
+            if pending:
+                self.transactions.merge(transaction for transaction in pending)
+            return RecurringGenerationResult(month=month, generated=len(pending), skipped=len(existing_ids))

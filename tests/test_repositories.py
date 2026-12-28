@@ -10,8 +10,8 @@ from tests.helpers import ServiceCase, draft
 
 
 class RepositoryTests(ServiceCase):
-    def test_initialization_creates_three_files_and_defaults(self) -> None:
-        self.assertEqual({path.name for path in self.service.directory.data_paths}, set(self.snapshot()))
+    def test_initialization_creates_required_files_and_defaults(self) -> None:
+        self.assertEqual(set(self.snapshot()), {"transactions.jsonl", "categories.jsonl", "budgets.jsonl", "recurring.jsonl"})
         self.assertEqual({item.name for item in self.service.list_categories()}, set(DEFAULT_CATEGORIES))
         self.assert_clean()
 

@@ -4,5 +4,6 @@ data/
 demo_data/
 roundtrip_data/
 exports/
+backups/
 .verification/
 *.tmp

@@ -16,11 +16,12 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, TypeVar
 
 from .errors import NotFoundError, StorageError, ValidationError
-from .models import Budget, Category, Transaction
+from .models import Budget, Category, RecurringRule, Transaction
 
 T = TypeVar("T")
 DEFAULT_CATEGORIES = ("salary", "food", "transport", "rent", "etc")
-DATA_FILENAMES = ("transactions.jsonl", "categories.jsonl", "budgets.jsonl")
+CORE_FILENAMES = ("transactions.jsonl", "categories.jsonl", "budgets.jsonl")
+DATA_FILENAMES = (*CORE_FILENAMES, "recurring.jsonl")
 
 
 def storage_error(path: Path, exc: OSError | UnicodeError) -> StorageError:
@@ -154,25 +155,32 @@ class DataDirectory:
 
     def initialize(self) -> None:
         with write_lock(self.root):
-            present = [path.exists() for path in self.data_paths]
+            core_paths = tuple(self.root / filename for filename in CORE_FILENAMES)
+            present = [path.exists() for path in core_paths]
             if not all(present):
                 existing_data = any(path.exists() and path.stat().st_size > 0 for path in self.data_paths)
                 if existing_data:
-                    missing = ", ".join(path.name for path, exists in zip(self.data_paths, present) if not exists)
+                    missing = ", ".join(path.name for path, exists in zip(core_paths, present) if not exists)
                     raise StorageError(
                         f"기존 저장 파일이 일부 누락되었습니다: {missing}",
-                        "같은 시점의 데이터 파일 3개를 백업에서 복원하거나 새 -data-dir 경로로 시작하세요.",
+                        "같은 시점의 데이터 파일을 백업에서 복원하거나 새 -data-dir 경로로 시작하세요.",
                     )
-                for path, exists in zip(self.data_paths, present):
+                for path, exists in zip(core_paths, present):
                     if not exists:
                         atomic_write_records(path, ())
 
+            # 필수 미션 버전의 기존 3개 파일은 유지하고 반복 규칙 파일만 추가한다.
+            recurring_path = self.root / "recurring.jsonl"
+            if not recurring_path.exists():
+                atomic_write_records(recurring_path, ())
+
             categories = CategoryStore(self.root / "categories.jsonl")
             if not categories.list_categories():
-                if (self.root / "transactions.jsonl").stat().st_size > 0:
+                if ((self.root / "transactions.jsonl").stat().st_size > 0
+                        or recurring_path.stat().st_size > 0):
                     raise StorageError(
-                        "거래는 존재하지만 카테고리 파일이 비어 있습니다.",
-                        "거래에 대응하는 정상 카테고리 파일을 복원하세요.",
+                        "거래 또는 반복 규칙은 존재하지만 카테고리 파일이 비어 있습니다.",
+                        "거래·반복 규칙에 대응하는 정상 카테고리 파일을 복원하세요.",
                     )
                 categories.save(Category(name) for name in DEFAULT_CATEGORIES)
 
@@ -270,3 +278,28 @@ class BudgetStore:
     def save(self, budgets: Iterable[Budget]) -> None:
         ordered = sorted(budgets, key=lambda budget: budget.month)
         atomic_write_records(self.path, (budget.to_record() for budget in ordered))
+
+
+class RecurringStore:
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def list_rules(self) -> list[RecurringRule]:
+        result: list[RecurringRule] = []
+        ids: set[str] = set()
+        names: set[str] = set()
+        with closing(iter_models(self.path, RecurringRule.from_record)) as rules:
+            for rule in rules:
+                if rule.id in ids or rule.name in names:
+                    raise StorageError(
+                        f"반복 내역 ID 또는 이름이 중복되었습니다: {self.path}",
+                        "중복 없는 정상 반복 규칙 파일을 복원하세요.",
+                    )
+                ids.add(rule.id)
+                names.add(rule.name)
+                result.append(rule)
+        return sorted(result, key=lambda rule: (rule.name, rule.id))
+
+    def save(self, rules: Iterable[RecurringRule]) -> None:
+        ordered = sorted(rules, key=lambda rule: (rule.name, rule.id))
+        atomic_write_records(self.path, (rule.to_record() for rule in ordered))
