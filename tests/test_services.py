@@ -10,6 +10,7 @@ from tests.helpers import ServiceCase, draft
 
 
 class ServiceTests(ServiceCase):
+    # CLI 문구보다 서비스의 업무 규칙과 반환 객체·저장 결과를 중심으로 검사한다.
     def test_category_crud_normalizes_names_and_rejects_duplicates(self) -> None:
         self.service.add_category("  커피  ")
         self.assertIn("커피", [category.name for category in self.service.list_categories()])
@@ -51,6 +52,7 @@ class ServiceTests(ServiceCase):
         self.assertEqual([item.sort_key for item in items], sorted((item.sort_key for item in items), reverse=True))
 
     def test_update_preserves_identity_and_resorts_date(self) -> None:
+        # 값 수정·날짜 재정렬과 별개로 ID·최초 생성 시각·미지정 필드는 유지되어야 한다.
         original = self.seed()[1]
         updated = self.service.update(original.id, TransactionChanges(date=parse_date("2024-02-01"), amount=18000))
         self.assertEqual(updated.id, original.id)
@@ -82,6 +84,7 @@ class ServiceTests(ServiceCase):
         self.assertEqual({item.id for item in self.service.list_transactions()}, {originals[0].id, originals[2].id})
 
     def test_search_combines_all_conditions_and_keeps_order(self) -> None:
+        # 여러 조건의 AND, 날짜 포함 범위, 메모 부분 검색과 태그 정확 일치를 함께 확인한다.
         self.seed()
         chosen = self.service.add(draft("2024-01-16", memo="LUNCH with 친구", tags=("meal", "friend")))
         criteria = SearchCriteria(
@@ -99,6 +102,7 @@ class ServiceTests(ServiceCase):
         self.assertEqual(len(list(self.service.search(SearchCriteria(to_date=parse_date("2024-01-15"))))), 2)
 
     def test_summary_totals_budget_usage_and_persistence(self) -> None:
+        # 새 서비스 인스턴스로 열어 재실행 후에도 예산이 남는지와 경계 사용률 100%를 확인한다.
         self.seed()
         self.service.set_budget("2024-01", 18000)
         reopened = BudgetService(self.root)

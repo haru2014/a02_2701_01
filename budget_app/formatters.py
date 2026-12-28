@@ -12,6 +12,7 @@ def format_error(error: BudgetAppError) -> str:
 
 
 def _single_line(value: str) -> str:
+    # 저장값은 바꾸지 않고 화면에서만 제어 문자와 구분자를 처리해 표 구조가 깨지지 않게 한다.
     result = []
     for character in value:
         if character in ("\r", "\n", "\t"):
@@ -27,6 +28,7 @@ def _single_line(value: str) -> str:
 
 def display_width(value: str) -> int:
     """한글·전각 문자와 결합 문자를 고려한 콘솔 열 너비."""
+    # len()과 화면의 칸 수는 다를 수 있다. 한글·전각은 2칸, 결합 문자는 추가 폭 0으로 계산한다.
     return sum(0 if combining(character) or unicode_category(character) in ("Mn", "Me", "Cf")
                else 2 if east_asian_width(character) in ("W", "F") else 1
                for character in value)
@@ -34,6 +36,7 @@ def display_width(value: str) -> int:
 
 def _fit_cell(value: str, width: int, right: bool = False) -> str:
     if display_width(value) > width:
+        # ...의 3칸을 남기고 문자 단위로 자른다. 전각 문자 중간을 반쪽으로 잘라 계산하지 않는다.
         prefix = []
         used = 0
         for character in value:
@@ -43,6 +46,7 @@ def _fit_cell(value: str, width: int, right: bool = False) -> str:
             prefix.append(character)
             used += size
         value = "".join(prefix) + "..."
+    # 숫자는 앞에 공백을 붙여 오른쪽 정렬하고 일반 텍스트는 뒤에 붙여 왼쪽 정렬한다.
     padding = " " * (width - display_width(value))
     return padding + value if right else value + padding
 
@@ -51,9 +55,11 @@ def _table_lines(
     headers: tuple[str, ...], rows: Sequence[tuple[str, ...]], base_widths: tuple[int, ...],
     *, right_columns: tuple[int, ...] = (), full_columns: tuple[int, ...] = (),
 ) -> Iterator[str]:
+    # 전달된 묶음 안에서만 너비를 계산한다. 거래 CLI의 호출자는 최대 50건을 전달한다.
     values = [tuple(_single_line(value) for value in row) for row in rows]
     widths = list(base_widths)
     for index in full_columns:
+        # ID·금액은 축약하면 식별·계산 정보를 잃으므로 필요하면 열 자체를 늘린다.
         widths[index] = max([widths[index], *(display_width(row[index]) for row in values)])
     yield " | ".join(_fit_cell(header, width) for header, width in zip(headers, widths))
     yield "-+-".join("-" * width for width in widths)
@@ -66,6 +72,7 @@ def format_transaction_table(transactions: Sequence[Transaction]) -> Iterator[st
     rows = [(transaction.id, transaction.date.isoformat(), transaction.type, transaction.category,
              f"{transaction.amount:,}원", transaction.memo, ",".join(transaction.tags))
             for transaction in transactions]
+    # 열 너비·오른쪽 정렬·전체 표시 열을 한곳에서 지정하여 목록·검색·수정 출력에 재사용한다.
     yield from _table_lines(
         ("ID", "날짜", "타입", "카테고리", "금액", "메모", "태그"), rows,
         (36, 10, 7, 10, 12, 14, 10), right_columns=(4,), full_columns=(0, 4),
@@ -73,10 +80,12 @@ def format_transaction_table(transactions: Sequence[Transaction]) -> Iterator[st
 
 
 def format_transaction(transaction: Transaction) -> str:
+    # 한 건만 필요한 호출에서는 공통 표의 헤더·구분선을 제외한 데이터 행을 사용한다.
     return list(format_transaction_table((transaction,)))[2]
 
 
 def format_recurring_table(rules: Sequence[RecurringRule]) -> Iterator[str]:
+    # 규칙의 기준일은 실제 날짜와 구분해 '매월 31일'의 의미로 표시한다.
     rows = [(rule.id, rule.name, f"{rule.day}일", rule.type, rule.category,
              f"{rule.amount:,}원", rule.memo, ",".join(rule.tags)) for rule in rules]
     yield from _table_lines(
@@ -90,6 +99,7 @@ def format_budget(month: str, budget: Budget | None) -> str:
 
 
 def format_summary(summary: MonthlySummary) -> str:
+    # 집계는 이미 서비스에서 끝났다. 여기서는 데이터 없음·예산 경고·표 모양만 구성한다.
     lines = [f"[월별 요약] {summary.month}"]
     if summary.count == 0:
         lines.append("데이터 없음")

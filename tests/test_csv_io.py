@@ -10,11 +10,13 @@ from tests.helpers import ServiceCase, csv_row, draft
 
 
 def business_fields(transaction):
+    # 가져오기는 새 ID·시각을 발급하므로 왕복 비교 대상은 CSV에 있는 6개 업무 필드이다.
     return (transaction.date.isoformat(), transaction.type, transaction.category,
             transaction.amount, transaction.memo, transaction.tags)
 
 
 class CsvTests(ServiceCase):
+    # CSV의 문자 처리뿐 아니라 실패 시 반영 0건과 기존 출력 파일 보호를 검증한다.
     def test_csv_roundtrip_preserves_unicode_quotes_newlines_and_tags(self) -> None:
         source = self.csv_file([csv_row(memo='점심, "친구"\n다음 줄', tags="meal,친구")])
         self.assertEqual(self.service.import_transactions(source), 1)
@@ -49,6 +51,7 @@ class CsvTests(ServiceCase):
         self.assertEqual(len({transaction.id for transaction in transactions}), 4)
 
     def test_invalid_late_row_and_unregistered_category_roll_back_everything(self) -> None:
+        # 첫 행 조각이 이미 기록된 뒤 두 번째 행이 실패해도 원본 거래는 바뀌면 안 된다.
         self.seed()
         for invalid in (csv_row(amount="0"), csv_row(category="unknown"), csv_row(date="2024-02-30")):
             path = self.csv_file([csv_row(), invalid])
@@ -92,6 +95,7 @@ class CsvTests(ServiceCase):
         self.assertEqual(before, self.snapshot())
 
     def test_external_sort_runs_multiple_merge_generations(self) -> None:
+        # 작은 묶음·병합 폭으로 여러 병합 단계를 강제해 적은 데이터로도 외부 정렬을 확인한다.
         self.service.add(draft("2024-01-31", amount=1))
         rows = [csv_row(date=f"2024-01-{day:02d}", amount=str(day))
                 for day in (3, 17, 1, 22, 9, 4, 18, 6, 15, 2, 23, 8, 11, 5, 20, 7, 16)]
@@ -156,6 +160,7 @@ class CsvTests(ServiceCase):
         self.assertEqual(list(self.workspace.glob(".export-*")), [])
 
     def test_export_publish_race_keeps_other_process_file(self) -> None:
+        # 최초 경로 검사 이후 다른 작성자가 파일을 만든 상황을 재현해 최종 덮어쓰기를 막는다.
         output = self.workspace / "race.csv"
 
         def raced(*args):

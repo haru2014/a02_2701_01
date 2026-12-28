@@ -23,6 +23,7 @@ def add_rule(service: BudgetService, **changes) -> RecurringRule:
 
 
 class BackupTests(ServiceCase):
+    # ZIP이 열리는지만 보지 않고 업무 파일 4개와 복원 뒤의 식별 상태까지 확인한다.
     def test_backup_has_timestamp_manifest_and_exact_four_file_snapshot(self) -> None:
         self.seed()
         self.service.set_budget("2024-01", 18000)
@@ -42,6 +43,7 @@ class BackupTests(ServiceCase):
         self.assert_clean()
 
     def test_same_timestamp_backups_use_distinct_names(self) -> None:
+        # 시각을 고정해도 고유 접미사 덕분에 서로 다른 백업을 보존해야 한다.
         fixed = datetime(2024, 1, 1, tzinfo=timezone.utc)
         with patch("budget_app.backups.datetime") as clock:
             clock.now.return_value = fixed
@@ -51,6 +53,7 @@ class BackupTests(ServiceCase):
         self.assertTrue(first.exists() and second.exists())
 
     def test_backup_to_custom_folder_and_restore_preserves_deduplication(self) -> None:
+        # 직접 생성한 백업을 새 임시 폴더에 풀어 규칙·거래 ID·예산이 함께 복원되는지 확인한다.
         self.seed()
         add_rule(self.service)
         self.service.set_budget("2024-02", 60000)
@@ -69,6 +72,7 @@ class BackupTests(ServiceCase):
         self.assertEqual((result.generated, result.skipped), (0, 1))
 
     def test_partial_archive_failure_never_publishes_backup(self) -> None:
+        # 두 번째 파일 복사에서 실패시켜 부분 ZIP이 최종 백업 이름으로 남지 않는지 검사한다.
         self.seed()
         before = self.snapshot()
         original = ZipFile.write
@@ -111,6 +115,7 @@ class BackupTests(ServiceCase):
 
 
 class RecurringTests(ServiceCase):
+    # 반복 규칙의 저장과 실제 거래 생성은 별개 기능으로 보고 각각의 실패 상태도 검증한다.
     def test_rule_roundtrip_and_persistence(self) -> None:
         rule = add_rule(self.service, name="  월세  ", tags=("fixed", "fixed"))
         self.assertEqual(rule.tags, ("fixed",))
@@ -147,6 +152,7 @@ class RecurringTests(ServiceCase):
         self.assertEqual((summary.total_income, summary.total_expense, summary.balance), (100000, 53000, 47000))
 
     def test_repeat_and_restart_skip_existing_ids_even_after_date_update(self) -> None:
+        # 날짜·금액이 바뀌어도 같은 ID를 찾으면 재생성하지 않는 정책을 확인한다.
         add_rule(self.service)
         self.service.generate_recurring("2024-02")
         transaction = next(self.service.list_transactions())
@@ -157,6 +163,7 @@ class RecurringTests(ServiceCase):
         self.assertEqual(before, self.snapshot())
 
     def test_deleted_generated_transaction_can_be_regenerated(self) -> None:
+        # 생성 이력을 별도 저장하지 않으므로 거래를 삭제하면 같은 규칙·월의 거래를 다시 만든다.
         add_rule(self.service)
         self.service.generate_recurring("2024-02")
         original = next(self.service.list_transactions())
@@ -197,6 +204,7 @@ class RecurringTests(ServiceCase):
                 self.assert_clean()
 
     def test_rule_add_remove_and_generation_replace_failures_preserve_every_file(self) -> None:
+        # 규칙 변경과 거래 생성 모두 최종 교체 한 번이 실패했을 때 원본을 보존해야 한다.
         rule = add_rule(self.service)
         operations = (lambda: add_rule(self.service, name="새 규칙"),
                       lambda: self.service.remove_recurring(rule.id),
@@ -221,6 +229,7 @@ class RecurringTests(ServiceCase):
         self.assert_clean()
 
     def test_legacy_three_file_upgrade_preserves_core_data(self) -> None:
+        # 이전 버전처럼 반복 규칙 파일이 없는 상태를 만들고 기존 3개 파일의 바이트를 비교한다.
         self.seed()
         self.service.set_budget("2024-01", 18000)
         before = {name: (self.root / name).read_bytes() for name in CORE_FILENAMES}

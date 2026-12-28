@@ -10,6 +10,7 @@ from tests.helpers import ServiceCase, draft
 
 
 class RepositoryTests(ServiceCase):
+    # 임시 폴더의 실제 파일을 사용하여 영구 저장·정렬·원자성·자원 정리를 검증한다.
     def test_initialization_creates_required_files_and_defaults(self) -> None:
         self.assertEqual(set(self.snapshot()), {"transactions.jsonl", "categories.jsonl", "budgets.jsonl", "recurring.jsonl"})
         self.assertEqual({item.name for item in self.service.list_categories()}, set(DEFAULT_CATEGORIES))
@@ -45,6 +46,7 @@ class RepositoryTests(ServiceCase):
         self.assertEqual(self.service.categories.path.read_bytes(), b"")
 
     def test_late_corruption_aborts_rewrite_and_preserves_original(self) -> None:
+        # 앞부분은 정상이어도 마지막 행 오류를 만나면 새 파일 전체를 반영하지 않아야 한다.
         self.seed()
         with self.service.transactions.path.open("a", encoding="utf-8") as target:
             target.write("broken json\n")
@@ -72,6 +74,7 @@ class RepositoryTests(ServiceCase):
             list(self.service.transactions.iter_transactions())
 
     def test_replace_failure_preserves_every_business_file(self) -> None:
+        # OS 권한을 바꾸는 대신 최종 교체 실패를 모의해 같은 장애를 반복 가능하게 재현한다.
         item = self.service.add(draft())
         operations = (
             lambda: self.service.add(draft("2024-02-01")),
@@ -99,6 +102,7 @@ class RepositoryTests(ServiceCase):
         self.assert_clean()
 
     def test_lock_blocks_a_second_writer_without_removing_its_lock(self) -> None:
+        # 잠금 획득에 실패한 호출이 먼저 실행한 작업의 잠금을 지워 버리지 않는지 확인한다.
         with write_lock(self.root):
             lock_content = (self.root / ".write.lock").read_bytes()
             with self.assertRaisesRegex(StorageError, "잠금"):
@@ -108,6 +112,7 @@ class RepositoryTests(ServiceCase):
         self.assert_clean()
 
     def test_list_limit_reads_only_needed_records_and_closes_source(self) -> None:
+        # 출력 건수만 맞는 것이 아니라 실제 읽은 수와 finally 실행 여부도 확인한다.
         item = self.service.add(draft())
         state = {"read": 0, "closed": False}
 
@@ -124,6 +129,7 @@ class RepositoryTests(ServiceCase):
         self.assertEqual(state, {"read": 2, "closed": True})
 
     def test_early_search_close_releases_windows_file_handle(self) -> None:
+        # 검색 중단 후 즉시 파일 교체가 필요한 삭제를 실행해 열린 핸들이 남지 않았는지 본다.
         from budget_app.models import SearchCriteria
 
         items = self.seed()

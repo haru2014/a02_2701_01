@@ -11,10 +11,12 @@ from tests.helpers import ServiceCase, draft
 
 
 def separators(line: str, marker: str = "|") -> tuple[int, ...]:
+    # 문자열 인덱스가 아니라 화면 칸 수로 구분자 위치를 비교해야 한글 정렬을 검증할 수 있다.
     return tuple(display_width(line[:index]) for index, character in enumerate(line) if character == marker)
 
 
 class FormatterTests(ServiceCase):
+    # 출력 모양을 검사하면서 실제 저장 데이터가 달라지지 않는지도 함께 확인한다.
     def test_korean_fullwidth_and_combining_characters_align(self) -> None:
         self.assertEqual(display_width("한글"), 4)
         self.assertEqual(display_width("e\u0301"), 1)
@@ -36,6 +38,7 @@ class FormatterTests(ServiceCase):
         self.assertEqual(self.service.transactions.find(transaction.id).memo, transaction.memo)
 
     def test_ids_and_large_amounts_are_never_truncated(self) -> None:
+        # 화면 폭보다 길어도 식별 ID와 정확한 금액은 ...로 잘리면 안 된다.
         original = self.service.add(draft())
         large = replace(original, id="long-id-" * 8, amount=10 ** 50)
         lines = list(format_transaction_table((original, large)))
@@ -61,6 +64,7 @@ class FormatterTests(ServiceCase):
             self.assertEqual(separators(line), separators(lines[0]))
 
     def test_cli_reads_bounded_pages_and_closes_generator(self) -> None:
+        # 첫 출력 시점에 121건 전부가 아닌 50건만 소비했고 종료 때 원본을 닫았는지 확인한다.
         transaction = self.service.add(draft())
         state = {"read": 0, "closed": False}
         reads_at_output = []

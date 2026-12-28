@@ -19,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 
 class CliTests(unittest.TestCase):
+    # 실제 Python 프로세스로 실행해 파싱·대화형 입력·표준 출력/오류·종료 코드를 함께 확인한다.
     def setUp(self) -> None:
         workspace = tempfile.TemporaryDirectory()
         self.addCleanup(workspace.cleanup)
@@ -26,6 +27,7 @@ class CliTests(unittest.TestCase):
         self.root = self.workspace / "data"
 
     def run_cli(self, *args: str, text: str | None = None, root: Path | None = None):
+        # 부모 환경은 복사하고 테스트 프로세스만 UTF-8로 실행해 한글 경로·메모를 일관되게 확인한다.
         environment = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         return subprocess.run(
             [sys.executable, "-m", "budget_app", "-data-dir", str(root or self.root), *args],
@@ -47,6 +49,7 @@ class CliTests(unittest.TestCase):
         return [Transaction.from_record(json.loads(line)) for line in path.read_text(encoding="utf-8").splitlines()]
 
     def test_every_command_and_subcommand_has_help_without_side_effects(self) -> None:
+        # 도움말도 실행 경로의 일부이다. 정상 종료와 함께 저장 폴더를 만들지 않는지 확인한다.
         commands = ((), ("add",), ("list",), ("search",), ("summary",), ("budget",),
                     ("budget", "set"), ("budget", "show"), ("category",),
                     ("category", "add"), ("category", "list"), ("category", "remove"),
@@ -92,6 +95,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("15,000원", listing.stdout)
 
     def test_full_cli_workflow_covers_all_ten_commands(self) -> None:
+        # 서로 다른 프로세스의 명령을 연결해 기능 간 호환과 파일 영구 저장을 확인한다.
         self.assert_result(self.run_cli("category", "list"), 0)
         self.assert_result(self.run_cli("category", "add", text="coffee\n"), 0)
         self.assert_result(self.run_cli("category", "remove", text="coffee\n"), 0)
@@ -154,6 +158,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(self.transactions(), [])
 
     def test_logging_excludes_transaction_contents_and_does_not_break_saved_data(self) -> None:
+        # 로그의 개인정보 제외와 로그만 실패했을 때 거래 성공 결과 유지라는 두 규칙을 검증한다.
         self.add_food(memo="PRIVATE_MEMO", tags="PRIVATE_TAG")
         log_path = self.root / "logs" / "app.log"
         contents = log_path.read_text(encoding="utf-8")
@@ -223,6 +228,7 @@ class CliTests(unittest.TestCase):
         self.assert_result(self.run_cli("backup", "-out", str(self.root / "transactions.jsonl")), 1)
 
     def test_transaction_table_keeps_all_records_across_pages(self) -> None:
+        # 110건은 50·50·10건으로 출력된다. 헤더 반복과 ID 누락·중복 여부를 확인한다.
         import csv
 
         source = self.workspace / "many.csv"
