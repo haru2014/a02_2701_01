@@ -1,0 +1,12 @@
+"""python -m budget_app 진입점."""
+
+import sys
+
+from .cli import main
+
+
+if __name__ == "__main__":
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    raise SystemExit(main())

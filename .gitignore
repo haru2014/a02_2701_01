@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+data/
+demo_data/
+roundtrip_data/
+exports/
+.verification/
+*.tmp
